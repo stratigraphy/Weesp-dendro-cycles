@@ -2,9 +2,10 @@
 # Analysis code for Arts and Bazelmans, The Holocene
 # This one script produces every figure, table and p-value of the paper and its supplement.
 # Open Weesp.Rproj in RStudio, then source this file (or run it section by section).
-# Input data are read from data/; results are written to output/:
-#   output/figures_pdf/  vector PDF (Calibri)       output/figures_png/  PNG, 300 dpi
-#   output/tables/       CSV tables                 output/saved_results/  completed surrogate runs
+# Input data are read from data/; results are written next to this script:
+#   figures/        each figure as vector PDF (Calibri) and as TIFF (800 dpi) for the journal
+#   tables/         CSV tables
+#   saved_results/  completed surrogate runs
 # The sections follow the order of the paper:
 #   Main text: Figure 1, Figure 2, Table 1, Figure 3, Figure 4, persistence test (Section 4.3),
 #              Figure 5, Figure 6, Figure 7
@@ -24,7 +25,8 @@
 #   palgeo.jpg, the map of Figure 1
 #   AV_objects_07.rds (optional), J. Bazelmans' detrending variants for S6
 # The two comparison records are downloaded if they are missing.
-# Completed surrogate runs are saved in output/saved_results/ and are not rerun (see settings).
+# Completed surrogate runs are saved in saved_results/ and loaded on the next run; set
+# full_rerun <- TRUE (first setting below) to recompute everything.
 
 
 # Packages and settings ####
@@ -35,19 +37,24 @@
   library(systemfonts)    # glyph widths of Calibri for the PDF figures
   have_multitaper <- TRUE
 
+  # Full rerun: TRUE recomputes every surrogate test from scratch and overwrites saved_results/
+  # (several hours at the published counts). FALSE loads the completed runs in saved_results/,
+  # so only the figures and tables are redrawn (a few minutes)
+  full_rerun <- TRUE
+
   set.seed(1337)
 
   # Paths are relative to the project folder (the folder of Weesp.Rproj and this script).
   # The working directory is not changed: files are addressed through in_data() and in_out()
   data_dir <- "data"
-  out_dir <- "output"
+  out_dir <- "."
   if (!dir.exists(data_dir)) {
     stop("Folder data/ not found. Open Weesp.Rproj, or set the working directory to the ",
         "folder that holds this script, and run it again.")
   }
   in_data <- function(...) file.path(data_dir, ...)
   in_out <- function(...) file.path(out_dir, ...)
-  for (d in c("figures_pdf", "figures_png", "tables", "saved_results")) {
+  for (d in c("figures", "tables", "saved_results")) {
     if (!dir.exists(in_out(d))) {
       dir.create(in_out(d), recursive = TRUE)
     }
@@ -63,6 +70,9 @@
   # Margins keep their size in inches (see record_figure)
   figure_pointsize <- 15
   figure_font <- "Calibri"
+  # The TIFF of each figure is the submission file for SAGE (The Holocene): RGB, LZW compression,
+  # at the resolution SAGE asks for line art and combination figures (800 dpi)
+  sage_dpi <- 800
 
   # Surrogate counts used for the published results (draft runs used 1000, 500 and 5000)
   n_surrogates          <- 10000   # Table 1, Figure 3
@@ -75,9 +85,16 @@
   n_surrogates_variants <- 5000   # detrending variants (S6), optional
 
   # Surrogate runs that are completed are saved in saved_results/ and loaded on the next run,
-  # so they are not rerun. A saved run is only reused for the same chronology and surrogate count;
-  # delete the file (or set use_saved_results <- FALSE) to rerun it.
-  use_saved_results <- TRUE
+  # unless full_rerun is TRUE. A saved run is only reused for the same chronology and surrogate
+  # count; delete one file to rerun only that test
+  use_saved_results <- !full_rerun
+  saved_runs <- c(loaded = 0, computed = 0)
+  if (full_rerun) {
+    cat("Full rerun: every surrogate test is recomputed (several hours)\n")
+  } else {
+    cat("Completed surrogate runs in saved_results/ are loaded, not recomputed.",
+        "Set full_rerun <- TRUE for a full rerun\n")
+  }
 
   # Wavelet settings
   omega     <- 10
@@ -114,10 +131,12 @@
     if (use_saved_results && file.exists(file)) {
       z <- readRDS(file)
       assign(".Random.seed", z$seed, envir = globalenv())
-      cat("\nLoaded", file, "(delete it to rerun)\n")
+      cat("\nLoaded", file, "(delete it, or set full_rerun <- TRUE, to rerun)\n")
+      saved_runs["loaded"] <<- saved_runs["loaded"] + 1
       return(z$value)
     }
     value <- expr
+    saved_runs["computed"] <<- saved_runs["computed"] + 1
     saveRDS(list(value = value, seed = get(".Random.seed", envir = globalenv())), file)
     value
   }
@@ -160,8 +179,8 @@
 
 ## Writing the figures ####
 # Each figure is drawn once on a null device and recorded. The recording is written as a
-# vector PDF (Calibri, editable in Illustrator) and as a 300 dpi PNG. No cairo devices are
-# used. In the PDF a hyphen after a letter, digit, ) or ~ is set as a soft hyphen, because
+# vector PDF (Calibri, editable in Illustrator) and as an 800 dpi TIFF, both in figures/.
+# No cairo devices are used. In the PDF a hyphen after a letter, digit, ) or ~ is set as a soft hyphen, because
 # pdf() sets "-" as a minus sign; numbers keep their minus sign. Text is set at
 # figure_pointsize, and plot titles are set in the regular (not bold) face.
 {
@@ -239,11 +258,13 @@
     do.call(grDevices::windowsFonts, font_list)
   }
   pdf_font <- figure_font
-  png_font <- figure_font
+  bitmap_font <- figure_font
 
   record_figure <- function(plot_fun, width, height) {
+    # bg = "white" is recorded with the plot, so the PNG and TIFF get a white, not a transparent,
+    # background when the recording is replayed
     pdf(NULL, width = width, height = height, family = pdf_font, encoding = "WinAnsi",
-        pointsize = figure_pointsize)
+        pointsize = figure_pointsize, bg = "white")
     dev.control("enable")
     # layout() and par(mfrow) reset mex, cex and font.main, so they are set again before
     # every new plot: mex keeps the margins at their size for 12-point text, cex = 1 stops
@@ -286,15 +307,16 @@
   }
 
   save_figure <- function(fig, name, width, height) {
-    pdf(fig_file("figures_pdf", name, ".pdf"), width = width, height = height,
+    pdf(fig_file("figures", name, ".pdf"), width = width, height = height,
         onefile = FALSE, bg = "white", family = pdf_font, encoding = "WinAnsi",
         useDingbats = FALSE, pointsize = figure_pointsize)
     fig_pdf <- fig
     fig_pdf[[1]] <- soft_hyphen(fig[[1]])
     replayPlot(fig_pdf)
     invisible(dev.off())
-    png(fig_file("figures_png", name, ".png"), width = width, height = height, units = "in",
-        res = 300, family = png_font, bg = "white", pointsize = figure_pointsize)
+    tiff(fig_file("figures", name, ".tif"), width = width, height = height, units = "in",
+        res = sage_dpi, compression = "lzw", family = bitmap_font, bg = "white",
+        pointsize = figure_pointsize)
     replayPlot(fig)
     invisible(dev.off())
   }
@@ -973,7 +995,8 @@
     list(a = a, b = b, r = robs, p = pv, run = rr, tab = tab)
   }
 
-  max_abs_ccf <- function(a, g) max(abs(ccf(a, g, lag.max = 20, plot = FALSE)$acf))
+  # lags are searched within +/- 30 yr throughout (Tables S10, S12 and the lagged-correlation test)
+  max_abs_ccf <- function(a, g) max(abs(ccf(a, g, lag.max = 30, plot = FALSE)$acf))
 
   # Panels for Figure S4
   plot_sawtooth_panels <- function(S, K, lab1, col1, ttl, show_stats = FALSE) {
@@ -1138,7 +1161,7 @@
 # MAIN TEXT ####
 
 # Figure 2: growth index and sample depth ####
-# Output: figures_pdf/Figure2.pdf, figures_png/Figure2.png
+# Output: figures/Figure2.pdf, figures/Figure2.tif
 {
   plot_figure2 <- function() {
 
@@ -1163,7 +1186,7 @@
 
 # Table 1: significance of the spectral peaks ####
 # Maximum-in-band test against four backgrounds
-# Output: output/tables/Table_1_cycle_significance.csv
+# Output: tables/Table_1_cycle_significance.csv
 {
   x <- VA25mean[, 2]
   n <- length(x)
@@ -1200,7 +1223,7 @@
 
 
 # Figure 3: wavelet scalogram with significance ####
-# Output: figures_pdf/Figure3.pdf, figures_png/Figure3.png
+# Output: figures/Figure3.pdf, figures/Figure3.tif
 {
   plot_figure3 <- function() {
 
@@ -1266,8 +1289,9 @@
 
 
 # Figure 4: extracted cycles and their share of spectral power ####
-# Cycles supported by at least three of the four backgrounds (Table 1), and the borderline ~24 yr cycle
-# Output: figures_pdf/Figure4.pdf, figures_png/Figure4.png
+# The spectral peaks near 60, 38 and 15.5 yr and the borderline ~24 yr feature (Table 1); panels are
+# labelled with the observed peak periods, the passbands are centred on the candidate periods
+# Output: figures/Figure4.pdf, figures/Figure4.tif
 {
   w_plot <- morlet_wavelet(x, dj = dj_figure)
 
@@ -1278,6 +1302,7 @@
       "15.4" = list(f = taner_cycle(15.4, 12, 19),     lo = 12,   hi = 19)
   )
   panels <- names(cyc)
+  panel_label <- c("60" = "60", "38" = "38", "24" = "24", "15.4" = "15.5")
 
   # Share of total wavelet power carried by each cycle (period window 0.8-1.2 x the cycle),
   # computed for every year, including cells inside the cone of influence
@@ -1303,8 +1328,8 @@
 
     for (i in seq_along(panels)) {
       nmv <- panels[i]
-      ttl <- sprintf("~%s yr cycle (passband %.0f-%.0f yr)%s",
-          nmv, cyc[[nmv]]$lo, cyc[[nmv]]$hi,
+      ttl <- sprintf("~%s yr component (passband %.0f-%.0f yr)%s",
+          panel_label[[nmv]], cyc[[nmv]]$lo, cyc[[nmv]]$hi,
           n_backgrounds_passed(as.numeric(nmv)))
       plot(VA25mean, type = "l", col = "grey65", lwd = 0.6, xaxt = "n",
           xlab = "", ylab = "GI", main = ttl, cex.main = 0.95,
@@ -1316,7 +1341,7 @@
     par(mar = c(4, 5, 1.6, 1))
     plot(0, 0, type = "n", xlim = xlims, ylim = c(0, 100), xaxt = "n",
         xlab = "Year (BCE/CE)", ylab = "Percentage spectral power (%)",
-        main = "Share of total wavelet power carried by each cycle", cex.main = 0.95,
+        main = "Share of total wavelet power carried by each component", cex.main = 0.95,
         xaxs = "i", yaxs = "i")
     add_bce_ce_axis()
 
@@ -1333,8 +1358,8 @@
     box()
 
     add_label("E")
-    legend("topright", legend = paste0("~", panels, " yr"), fill = cols4[panels],
-        border = NA, bty = "n", cex = 0.9, title = "Cycles")
+    legend("topright", legend = paste0("~", panel_label[panels], " yr"), fill = cols4[panels],
+        border = NA, bty = "n", cex = 0.9, title = "Components")
 
   }
 
@@ -1343,7 +1368,7 @@
 
 # Section 4.3: persistence (area-wise test) ####
 # Longest run above the 95% level per octave band, against the two AR(1) backgrounds
-# Output: output/tables/Section_4.3_persistence_test.csv
+# Output: tables/Section_4.3_persistence_test.csv
 {
   band_def <- vector("list", nrow(octave_bands))
   for (b in seq_len(nrow(octave_bands))) {
@@ -1427,8 +1452,132 @@
 }
 
 
+# Section 4.3: patch-area test (S3) ####
+# Second persistence statistic, next to the duration-based test: the largest patch of
+# pointwise-significant wavelet power in each octave band. A cell is pointwise significant
+# when its power exceeds the 95% level of the background at its period (the level drawn as
+# contours in Figure 3). Patches are 4-connected groups of significant cells outside the cone
+# of influence. Each cell is weighted by dj / period, so a patch area is measured in cycles x
+# octaves and patches at long periods are not larger by construction (Maraun et al., 2007).
+# The p-value is the share of surrogate fields whose largest patch in the band is at least
+# as large as the observed one. Runs on its own random number stream (seed 4302).
+# Output: tables/S3_patch_area_test.csv
+{
+  # Weighted areas of the 4-connected patches of a logical matrix (rows = periods,
+  # columns = years). Runs of TRUE along each row are joined where runs in neighbouring
+  # rows overlap in time
+  patch_areas <- function(mask, weight) {
+    run_row <- integer(0)
+    run_start <- integer(0)
+    run_end <- integer(0)
+    for (i in seq_len(nrow(mask))) {
+      r <- rle(mask[i, ])
+      ends <- cumsum(r$lengths)
+      starts <- ends - r$lengths + 1L
+      run_row <- c(run_row, rep(i, sum(r$values)))
+      run_start <- c(run_start, starts[r$values])
+      run_end <- c(run_end, ends[r$values])
+    }
+    n_runs <- length(run_row)
+    if (n_runs == 0) {
+      return(numeric(0))
+    }
+    run_area <- (run_end - run_start + 1L) * weight[run_row]
+
+    # pairs of overlapping runs in neighbouring rows
+    edge_a <- integer(0)
+    edge_b <- integer(0)
+    for (i in seq_len(nrow(mask) - 1L)) {
+      a <- which(run_row == i)
+      b <- which(run_row == i + 1L)
+      if (!length(a) || !length(b)) {
+        next
+      }
+      ov <- outer(run_start[a], run_end[b], "<=") & outer(run_end[a], run_start[b], ">=")
+      if (any(ov)) {
+        idx <- which(ov, arr.ind = TRUE)
+        edge_a <- c(edge_a, a[idx[, 1]])
+        edge_b <- c(edge_b, b[idx[, 2]])
+      }
+    }
+
+    # connected components by repeated propagation of the smallest label
+    lab <- seq_len(n_runs)
+    if (length(edge_a)) {
+      repeat {
+        changed <- FALSE
+        for (k in seq_along(edge_a)) {
+          m <- min(lab[edge_a[k]], lab[edge_b[k]])
+          if (lab[edge_a[k]] != m || lab[edge_b[k]] != m) {
+            lab[edge_a[k]] <- m
+            lab[edge_b[k]] <- m
+            changed <- TRUE
+          }
+        }
+        if (!changed) {
+          break
+        }
+      }
+    }
+    as.numeric(rowsum(run_area, lab))
+  }
+
+  # Largest weighted patch in each octave band of a wavelet field
+  largest_patch_by_band <- function(power, valid, crit, period) {
+    weight <- dj_test / period
+    out <- rep(NA_real_, nrow(octave_bands))
+    for (b in seq_len(nrow(octave_bands))) {
+      last <- b == nrow(octave_bands)
+      rr <- if (last) {
+        which(period >= octave_bands$Period_min[b] & period <= octave_bands$Period_max[b])
+      } else {
+        which(period >= octave_bands$Period_min[b] & period < octave_bands$Period_max[b])
+      }
+      if (!length(rr)) {
+        next
+      }
+      mask <- (power[rr, , drop = FALSE] > crit[rr]) & valid[rr, , drop = FALSE]
+      a <- patch_areas(mask, weight[rr])
+      out[b] <- if (length(a)) { max(a) } else { 0 }
+    }
+    out
+  }
+
+  patch_table <- run_or_load(paste0("PatchArea_", chronology, "_n", n_surrogate_fields),
+      with_seed(4302, local({
+        rows_pt <- list()
+        for (bn in c("ar1_observed", "ar1_corrected")) {
+          crit_bn <- sig[[bn]]$crit_scale
+          obs_max <- largest_patch_by_band(w_test$power, w_test$valid, crit_bn, w_test$period)
+          sim_max <- matrix(NA_real_, nrow = nrow(octave_bands), ncol = n_surrogate_fields)
+          pb <- progress_start(n_surrogate_fields, paste("Patch-area test, background:", backgrounds[[bn]]$label))
+          for (s in seq_len(n_surrogate_fields)) {
+            ws <- morlet_wavelet(backgrounds[[bn]]$sim(n, backgrounds[[bn]]$par), dj = dj_test)
+            sim_max[, s] <- largest_patch_by_band(ws$power, ws$valid, crit_bn, ws$period)
+            setTxtProgressBar(pb, s)
+          }
+          close(pb)
+          for (b in seq_len(nrow(octave_bands))) {
+            rows_pt[[length(rows_pt) + 1]] <- data.frame(
+                Band = octave_bands$Band[b],
+                Background = backgrounds[[bn]]$label,
+                Largest_patch_obs = round(obs_max[b], 3),
+                Null_median = round(median(sim_max[b, ], na.rm = TRUE), 3),
+                Null_p95 = round(quantile(sim_max[b, ], 0.95, na.rm = TRUE, names = FALSE), 3),
+                p_patch = mean(sim_max[b, ] >= obs_max[b], na.rm = TRUE),
+                stringsAsFactors = FALSE)
+          }
+        }
+        do.call(rbind, rows_pt)
+      })))
+  write.csv(patch_table, in_out("tables", "S3_patch_area_test.csv"), row.names = FALSE)
+  cat("\nPatch-area test (largest patch in cycles x octaves, 95% pointwise level of each background)\n")
+  print(patch_table, row.names = FALSE)
+}
+
+
 # Figure 5: bicoherence ####
-# Output: figures_pdf/Figure5.pdf, figures_png/Figure5.png
+# Output: figures/Figure5.pdf, figures/Figure5.tif
 {
   bic <- bicoherence(VA25mean)
 
@@ -1500,7 +1649,7 @@
 
 
 # Figure 6: combination tones ####
-# Output: figures_pdf/Figure6.pdf, figures_png/Figure6.png
+# Output: figures/Figure6.pdf, figures/Figure6.tif
 {
   comb_37 <- combination_tone(60, 100)   # -> 37.5 yr
   comb_15 <- combination_tone(24, 40)    # -> 15.0 yr
@@ -1553,7 +1702,7 @@
 
 
 # Figure 7: cross-wavelet of Uamh an Tartair and the growth index ####
-# Output: figures_pdf/Figure7.pdf, figures_png/Figure7.png
+# Output: figures/Figure7.pdf, figures/Figure7.tif
 {
   K1 <- cross_wavelet_for_plot(ST, GI)
 
@@ -1577,7 +1726,7 @@
 # SUPPLEMENTARY MATERIAL ####
 
 # Figure S1: sample depth, running variance, EPS and 32-64 yr power (S1) ####
-# Output: figures_pdf/FigureS1.pdf, figures_png/FigureS1.png
+# Output: figures/FigureS1.pdf, figures/FigureS1.tif
 {
   w_s1 <- morlet_wavelet(DG$std050, dj = dj_test)
   rows <- which(w_s1$period >= 32 & w_s1$period <= 64)
@@ -1637,7 +1786,7 @@
 # Table S5: multitaper cross-check (S2) ####
 # Full analysis window, robust red noise (Mann and Lees, 1996) and power law;
 # the harmonic F-test is listed but not used
-# Output: output/tables/Table_S5_multitaper_crosscheck.csv
+# Output: tables/Table_S5_multitaper_crosscheck.csv
 {
   GIfull <- data.frame(x = growth$PlotYear, y = growth$GI)
   GIfull <- sortNave(linterp(GIfull, genplot = FALSE, verbose = FALSE),
@@ -1678,7 +1827,10 @@
 
 
 # Figure S2: the three chronologies over 1209-40 BCE (S5) ####
-# Output: figures_pdf/FigureS2.pdf, figures_png/FigureS2.png
+# A, CWT average spectral power of std050, vsc101 and the constant-replication median;
+# B, std050 with the year-by-year 95% range of the 1000 draws of 40 series;
+# C, 101-yr running variance of the three chronologies
+# Output: figures/FigureS2.pdf, figures/FigureS2.tif
 {
   core <- DG[DG$Year >= -1209 & DG$Year <= -40, ]
   chron <- c(std050 = "std050", vsc101 = "vsc101",
@@ -1694,8 +1846,53 @@
   cat(sprintf("  std050 vs vsc101     : %.4f\n", cor(gws3$std050$gws, gws3$vsc101$gws, use = "complete.obs")))
   cat(sprintf("  vsc101 vs constant40 : %.4f\n", cor(gws3$vsc101$gws, gws3$constant40$gws, use = "complete.obs")))
 
+  # Year-by-year 2.5 and 97.5 percentiles of the 1000 draws of 40 series
+  if (file.exists(data_file)) {
+    c40 <- as.data.frame(read_excel(data_file, sheet = "Constant40"))
+  } else {
+    c40 <- read.csv(in_data("AV_constant40.csv"))
+  }
+  core$draw_lo <- c40$constant40_P2.5[match(core$Year, c40$Year)]
+  core$draw_hi <- c40$constant40_P97.5[match(core$Year, c40$Year)]
+  core$var_c40 <- running_variance(core$constant40_median)
+  core$var_std_core <- running_variance(core$std050)
+  core$var_vsc_core <- running_variance(core$vsc101)
+}
+
+
+# S5: temporal variance of the three chronologies ####
+# Variance and 101-yr running variance over 1209-40 BCE, their relation to sample depth,
+# and the spread of the single draws of 40 series around the full chronology
+# Output: tables/S5_variance_comparison.csv
+{
+  sd_draw <- (core$draw_hi - core$draw_lo) / (2 * qnorm(0.975))
+  var_cols <- c(std050 = "var_std_core", vsc101 = "var_vsc_core", constant40 = "var_c40")
+  tab_var3 <- data.frame(Chronology = names(chron), Variance = NA_real_,
+      Mean_running_variance = NA_real_, SD_running_variance = NA_real_,
+      r_running_variance_sample_depth = NA_real_, r_running_variance_with_std050 = NA_real_,
+      stringsAsFactors = FALSE)
+  for (k_var in seq_along(chron)) {
+    v_var <- core[[var_cols[[k_var]]]]
+    tab_var3$Variance[k_var] <- round(var(core[[chron[[k_var]]]]), 4)
+    tab_var3$Mean_running_variance[k_var] <- round(mean(v_var, na.rm = TRUE), 4)
+    tab_var3$SD_running_variance[k_var] <- round(sd(v_var, na.rm = TRUE), 4)
+    tab_var3$r_running_variance_sample_depth[k_var] <- round(cor(v_var, core$samp_depth, use = "complete.obs"), 2)
+    tab_var3$r_running_variance_with_std050[k_var] <- round(cor(v_var, core$var_std_core, use = "complete.obs"), 3)
+  }
+  write.csv(tab_var3, in_out("tables", "S5_variance_comparison.csv"), row.names = FALSE)
+  cat("\nS5: temporal variance of the three chronologies over 1209-40 BCE\n")
+  print(tab_var3, row.names = FALSE)
+  cat(sprintf("  r(constant40 median, std050) = %.5f; mean |difference| = %.4f\n",
+      cor(core$constant40_median, core$std050), mean(abs(core$constant40_median - core$std050))))
+  cat(sprintf("  single draw of 40 series: 95%% range median %.3f (max %.3f); its sd is %.0f%% of the sd of std050\n",
+      median(core$draw_hi - core$draw_lo), max(core$draw_hi - core$draw_lo),
+      100 * median(sd_draw) / sd(core$std050)))
+  cat(sprintf("  r(width of the 95%% range, sample depth) = %+.2f\n",
+      cor(core$draw_hi - core$draw_lo, core$samp_depth)))
+
   plot_figures2 <- function() {
-    par(mar = c(4.5, 4.5, 1, 1))
+    layout(matrix(1:3, nrow = 3), heights = c(1.5, 1, 1))
+    par(mar = c(4.5, 4.5, 1.6, 1))
     cols3 <- c("black", "#B2182B", "#2166AC")
     yl <- range(c(gws3$std050$gws, gws3$vsc101$gws, gws3$constant40$gws), na.rm = TRUE)
     plot(gws3$std050$period, gws3$std050$gws, type = "n", log = "x", ylim = yl,
@@ -1708,17 +1905,171 @@
           lwd = c(2.6, 1.4, 1.6)[i], lty = c(1, 1, 2)[i])
     }
     legend("topright", c("std050 (original)", "vsc101 (variance-stabilised)",
-        "constant40 (40 series per year)"),
+        "constant40 (median of 1000 draws of 40 series)"),
         col = cols3, lwd = c(2.6, 1.4, 1.6), lty = c(1, 1, 2), bty = "n", cex = 0.85)
+    add_label("A")
+
+    par(mar = c(1.5, 4.5, 1.6, 1))
+    plot(core$PlotYear, core$std050, type = "n", xaxt = "n", xaxs = "i",
+        ylim = range(c(core$draw_lo, core$draw_hi, core$std050), na.rm = TRUE),
+        xlab = "", ylab = "GI")
+    polygon(c(core$PlotYear, rev(core$PlotYear)), c(core$draw_lo, rev(core$draw_hi)),
+        col = "#9ECAE1", border = NA)
+    lines(core$PlotYear, core$std050, lwd = 0.7, col = "black")
+    legend("topright", c("std050", "95% range of single draws of 40 series"),
+        col = c("black", "#9ECAE1"), lwd = c(1, 6), bty = "n", cex = 0.8)
+    add_bce_ce_axis()
+    add_label("B")
+
+    par(mar = c(4.5, 4.5, 1.6, 1))
+    yl <- range(c(core$var_std_core, core$var_vsc_core, core$var_c40), na.rm = TRUE)
+    plot(core$PlotYear, core$var_std_core, type = "l", lwd = 1.4, col = cols3[1], ylim = yl,
+        xaxt = "n", xaxs = "i", xlab = "Year (BCE/CE)", ylab = "Variance, 101 yr")
+    lines(core$PlotYear, core$var_vsc_core, lwd = 1.2, col = cols3[2])
+    lines(core$PlotYear, core$var_c40, lwd = 1.2, col = cols3[3], lty = 2)
+    legend("topright", c("std050", "vsc101", "constant40"), col = cols3,
+        lwd = c(1.4, 1.2, 1.2), lty = c(1, 1, 2), bty = "n", cex = 0.8)
+    add_bce_ce_axis()
+    add_label("C")
   }
 
-  save_figure(record_figure(plot_figures2, 11.2, 7.2), "FigureS2", 11.2, 7.2)
+  save_figure(record_figure(plot_figures2, 11.2, 11), "FigureS2", 11.2, 11)
+}
+
+
+# S5: spectra of the individual constant-replication chronologies (optional) ####
+# Needs data/AV_rwi.csv: the detrended individual series of the companion study, one column
+# per series and a column Year (historical years, no year 0). For each of 1000 draws, 40 series
+# are drawn per year without replacement and combined with the biweight robust mean (dplR::tbrm,
+# C = 9). The section reports the spread of the spectra of the single draws, the share of
+# draws with a spectral maximum within +/- 10% of each candidate period, and the maximum-in-window
+# p-value of each draw against an AR(1) background (phi = median phi of the draws).
+# Runs on its own random number stream (seed 4040). The section is skipped when the file is absent.
+# Output: tables/S5_individual_draws_candidates.csv, S5_individual_draws_variance.csv,
+#         figures/FigureS2_individual_draws.pdf and .tif
+{
+  rwi_file <- in_data("AV_rwi.csv")
+  if (!file.exists(rwi_file)) {
+    cat("\nS5 individual draws: ", rwi_file, " not found, section skipped\n", sep = "")
+  } else {
+    n_draws <- 1000
+    n_per_year <- 40
+
+    # biweight robust mean of the chronology workflow
+    if (!requireNamespace("dplR", quietly = TRUE)) {
+      stop("The S5 individual-draw section needs the dplR package: install.packages(\"dplR\")")
+    }
+
+    draws <- run_or_load(paste0("S5_individual_draws_n", n_draws), with_seed(4040, local({
+      rwi <- read.csv(rwi_file, check.names = FALSE)
+      rwi <- rwi[rwi$Year >= -1209 & rwi$Year <= -40, ]
+      M <- as.matrix(rwi[, setdiff(names(rwi), "Year"), drop = FALSE])
+      chrons <- matrix(NA_real_, nrow = nrow(M), ncol = n_draws)
+      pb <- progress_start(n_draws, "Constant-replication draws of 40 series")
+      for (d in seq_len(n_draws)) {
+        for (t in seq_len(nrow(M))) {
+          avail <- which(!is.na(M[t, ]))
+          pick <- if (length(avail) > n_per_year) { sample(avail, n_per_year) } else { avail }
+          chrons[t, d] <- dplR::tbrm(M[t, pick], C = 9)
+        }
+        setTxtProgressBar(pb, d)
+      }
+      close(pb)
+
+      w0 <- morlet_wavelet(chrons[, 1], dj = dj_test)
+      gws_d <- matrix(NA_real_, nrow = length(w0$period), ncol = n_draws)
+      phi_d <- numeric(n_draws)
+      var_d <- matrix(NA_real_, nrow = nrow(M), ncol = n_draws)
+      for (d in seq_len(n_draws)) {
+        gws_d[, d] <- average_spectral_power(morlet_wavelet(chrons[, d], dj = dj_test))
+        phi_d[d] <- ar1_coefficient(chrons[, d])
+        var_d[, d] <- running_variance(chrons[, d])
+      }
+
+      # one AR(1) background for all draws, phi = median of the draws
+      bg <- list(sim = simulate_ar1, par = list(mean = 0, sd = 1, phi = median(phi_d)))
+      gws_null <- replicate_progress(n_surrogates_suite, "AR(1) surrogates for the single draws",
+          average_spectral_power(morlet_wavelet(bg$sim(nrow(M), bg$par), dj = dj_test)))
+
+      list(year = rwi$Year, chrons = chrons, period = w0$period, gws = gws_d, phi = phi_d,
+          var = var_d, gws_null = gws_null)
+    })))
+
+    cand_rows <- list()
+    for (p in candidate_periods) {
+      rr <- which(draws$period >= p * (1 - candidate_window) & draws$period <= p * (1 + candidate_window))
+      if (length(rr) < 3) {
+        next
+      }
+      null_max <- column_max(draws$gws_null[rr, , drop = FALSE])
+      has_peak <- logical(ncol(draws$gws))
+      p_draw <- numeric(ncol(draws$gws))
+      for (d in seq_len(ncol(draws$gws))) {
+        g <- draws$gws[, d]
+        i_max <- rr[which.max(g[rr])]
+        # a peak is a local maximum inside the window, not a value at its edge
+        has_peak[d] <- i_max > min(rr) && i_max < max(rr) && g[i_max] > g[i_max - 1] && g[i_max] > g[i_max + 1]
+        p_draw[d] <- mean(null_max >= max(g[rr], na.rm = TRUE))
+      }
+      cand_rows[[length(cand_rows) + 1]] <- data.frame(Candidate = p,
+          Share_draws_with_peak = round(mean(has_peak), 3),
+          p_median = round(median(p_draw), 3),
+          p_2.5 = round(quantile(p_draw, 0.025, names = FALSE), 3),
+          p_97.5 = round(quantile(p_draw, 0.975, names = FALSE), 3),
+          Share_draws_p_below_0.05 = round(mean(p_draw < 0.05), 3))
+    }
+    tab_draws <- do.call(rbind, cand_rows)
+    write.csv(tab_draws, in_out("tables", "S5_individual_draws_candidates.csv"), row.names = FALSE)
+    cat(sprintf("\nS5 individual draws: %d chronologies of %d series per year, phi %.3f-%.3f (median %.3f)\n",
+        ncol(draws$gws), n_per_year, min(draws$phi), max(draws$phi), median(draws$phi)))
+    print(tab_draws, row.names = FALSE)
+
+    mean_var <- colMeans(draws$var, na.rm = TRUE)
+    tab_var <- data.frame(Statistic = c("mean 101-yr running variance, median of draws",
+        "mean 101-yr running variance, 2.5%", "mean 101-yr running variance, 97.5%"),
+        Value = round(c(median(mean_var), quantile(mean_var, c(0.025, 0.975), names = FALSE)), 4))
+    write.csv(tab_var, in_out("tables", "S5_individual_draws_variance.csv"), row.names = FALSE)
+    print(tab_var, row.names = FALSE)
+
+    plot_draws <- function() {
+      par(mfrow = c(2, 1), mar = c(4.5, 4.5, 1.6, 1))
+      lo <- row_quantile(draws$gws, 0.025)
+      hi <- row_quantile(draws$gws, 0.975)
+      plot(draws$period, hi, type = "n", log = "x", ylim = range(c(lo, hi), na.rm = TRUE),
+          xlab = "Period (years)", ylab = "CWT average spectral power", xaxt = "n")
+      axis(1, at = c(2, 4, 8, 16, 32, 64, 128, 256))
+      ok <- is.finite(lo) & is.finite(hi)
+      polygon(c(draws$period[ok], rev(draws$period[ok])), c(lo[ok], rev(hi[ok])),
+          col = "#9ECAE1", border = NA)
+      lines(draws$period, row_quantile(draws$gws, 0.5), lwd = 1.6, col = "#2166AC")
+      lines(draws$period, row_quantile(draws$gws_null, 0.95), lty = 2, col = "firebrick")
+      abline(v = candidate_periods, lty = 3, col = "grey70")
+      legend("topright", c("single draws, 95% range", "single draws, median", "AR(1) 95%"),
+          col = c("#9ECAE1", "#2166AC", "firebrick"), lwd = c(6, 1.6, 1), lty = c(1, 1, 2),
+          bty = "n", cex = 0.8)
+      add_label("A")
+      yr <- ifelse(draws$year < 0, draws$year + 1, draws$year)
+      vlo <- row_quantile(draws$var, 0.025)
+      vhi <- row_quantile(draws$var, 0.975)
+      ok <- is.finite(vlo) & is.finite(vhi)
+      plot(yr, vhi, type = "n", ylim = range(c(vlo, vhi, core$var_std_core), na.rm = TRUE),
+          xaxt = "n", xaxs = "i", xlab = "Year (BCE/CE)", ylab = "Variance, 101 yr")
+      polygon(c(yr[ok], rev(yr[ok])), c(vlo[ok], rev(vhi[ok])), col = "#9ECAE1", border = NA)
+      lines(core$PlotYear, core$var_std_core, lwd = 1.4)
+      lines(core$PlotYear, core$var_vsc_core, lwd = 1.2, col = "#B2182B")
+      legend("topright", c("single draws, 95% range", "std050", "vsc101"),
+          col = c("#9ECAE1", "black", "#B2182B"), lwd = c(6, 1.4, 1.2), bty = "n", cex = 0.8)
+      add_bce_ce_axis()
+      add_label("B")
+    }
+    save_figure(record_figure(plot_draws, 11.2, 9), "FigureS2_individual_draws", 11.2, 9)
+  }
 }
 
 
 # Figure S3: band-passed stalagmite record and growth index (S7) ####
 # Band-pass correlations for all three pairings, also used for Figure S4 and Table S14
-# Output: figures_pdf/FigureS3.pdf, figures_png/FigureS3.png
+# Output: figures/FigureS3.pdf, figures/FigureS3.tif
 {
   # Stalagmite vs Sawtooth (S3) is not plotted, it is reported in Table S14
   bp_all <- run_or_load(paste0("FigureS3_bandpass_", chronology, "_n", n_surrogates_bandpass), list(
@@ -1754,9 +2105,9 @@
 
 
 # Table S9: phase on the cross-power ridges, by band (S7) ####
-# Ridges are local maxima of cross-power along the period axis, above the 80th percentile
+# Ridges are local maxima of cross-power along the period axis, above the 85th percentile
 # of cross-power and outside the cone of influence; R is the mean resultant length
-# Output: output/tables/Table_S9_ridge_phase.csv
+# Output: tables/Table_S9_ridge_phase.csv
 {
   X9 <- cross_wavelet(cbind(ST$x, ST$y), cbind(GI$x, GI$y), dj = dj_figure,
       lowerPeriod = 1.5, upperPeriod = 192, omega_nr = 15)
@@ -1767,7 +2118,8 @@
   ridge9 <- Pw9 > up9 & Pw9 > dn9
   ridge9[1, ] <- FALSE
   ridge9[X9$nr, ] <- FALSE
-  ridge9 <- ridge9 & (Pw9 >= quantile(X9$Power, 0.8, na.rm = TRUE)) & X9$valid
+  # same power threshold (85th percentile) as the phase arrows of Figure 7
+  ridge9 <- ridge9 & (Pw9 >= quantile(X9$Power, 0.85, na.rm = TRUE)) & X9$valid
   bands9 <- list(c(8, 16), c(16, 32), c(32, 64), c(64, 128))
   tabS9 <- data.frame(Band = character(length(bands9)), Ridge_cells = integer(length(bands9)),
       Mean_phase_deg = NA_real_, R = NA_real_, stringsAsFactors = FALSE)
@@ -1788,8 +2140,8 @@
 
 # Table S10: band-pass correlation over the whole stalagmite overlap (S7) ####
 # The stalagmite record and the growth index over their full overlap (991 BCE - 156 CE),
-# lags within +/- 32 yr, positive when the growth index leads
-# Output: output/tables/Table_S10_bandpass_full_overlap.csv
+# lags within +/- 30 yr, positive when the growth index leads
+# Output: tables/Table_S10_bandpass_full_overlap.csv
 {
   g10 <- seq(max(min(stal$x), min(GIraw$x)), min(max(stal$x), max(GIraw$x)), by = 1)
   ST10 <- data.frame(x = g10, y = as.numeric(scale(approx(stal$x, stal$y, g10)$y)))
@@ -1800,7 +2152,7 @@
   for (k10 in seq_along(bands)) {
     a10 <- bandpass(ST10, bands[[k10]][1], bands[[k10]][2])[, 2]
     b10 <- bandpass(GI10, bands[[k10]][1], bands[[k10]][2])[, 2]
-    cc10 <- ccf(a10, b10, lag.max = 32, plot = FALSE)
+    cc10 <- ccf(a10, b10, lag.max = 30, plot = FALSE)
     tabS10[[k10]] <- data.frame(
         Band = sprintf("%d-%d", bands[[k10]][1], bands[[k10]][2]),
         r0 = round(cor(a10, b10), 2),
@@ -1829,7 +2181,7 @@
 # S7: common window restricted to years with at least 40 series ####
 # Zero-lag band-pass correlations over the common window up to 40 BCE (plot year -39),
 # which leaves out the poorly replicated final segment
-# Output: output/tables/S7_restricted_window.csv
+# Output: tables/S7_restricted_window.csv
 {
   ST40 <- ST[ST$x <= -39, ]
   GI40 <- GI[GI$x <= -39, ]
@@ -1852,7 +2204,7 @@
 
 
 # Table S11: cross-wavelet phase by period (S7) ####
-# Output: output/tables/Table_S11_phase_by_period.csv
+# Output: tables/Table_S11_phase_by_period.csv
 {
   pST <- phase_by_period(ST, GI)
   pSW <- phase_by_period(SW, GI)
@@ -1870,9 +2222,9 @@
 
 # Table S12: band-pass correlation in two sub-bands (S7) ####
 # The split at 48 yr was made after looking at the phase, so these p-values are descriptive
-# Output: output/tables/Table_S12_subband_correlation.csv
+# Output: tables/Table_S12_subband_correlation.csv
 {
-  tabS12 <- run_or_load(paste0("TableS12_", chronology, "_n", n_surrogates_bandpass), local({
+  tabS12 <- run_or_load(paste0("TableS12_lag30_", chronology, "_n", n_surrogates_bandpass), local({
     pairs12 <- list(list("Stalagmite", ST), list("Sawtooth", SW))
     bands12 <- list(c(32, 48), c(48, 80))
     rows12 <- list()
@@ -1880,7 +2232,7 @@
       for (b in bands12) {
         g  <- bandpass(GI, b[1], b[2])[, 2]
         a  <- bandpass(pp[[2]], b[1], b[2])[, 2]
-        cc <- ccf(a, g, lag.max = 40, plot = FALSE)
+        cc <- ccf(a, g, lag.max = 30, plot = FALSE)
         r0 <- cor(a, g)
         m0 <- max_abs_ccf(a, g)
         nul <- replicate_progress(n_surrogates_bandpass,
@@ -1893,7 +2245,7 @@
             r0 = round(r0, 3), p_r0 = mean(abs(nul[1, ]) >= abs(r0)),
             min_r = round(min(cc$acf), 3), lag_min = cc$lag[which.min(cc$acf)],
             max_r = round(max(cc$acf), 3), lag_max = cc$lag[which.max(cc$acf)],
-            maxabs_20 = round(m0, 3), p_maxabs = mean(nul[2, ] >= m0))
+            maxabs_30 = round(m0, 3), p_maxabs = mean(nul[2, ] >= m0))
       }
     }
     do.call(rbind, rows12)
@@ -1906,7 +2258,7 @@
 # S7: single delay fitted to the phase and lagged correlation ####
 # A constant delay D rotates the phase with period as 360 D / P, fitted over 28-70 yr;
 # the largest lagged correlation (32-80 yr) is tested with the lag search included
-# Output: output/tables/S7_fitted_delay.csv
+# Output: tables/S7_fitted_delay.csv
 {
   Xl <- cross_wavelet(cbind(ST$x, ST$y), cbind(GI$x, GI$y), dj = dj_figure,
       lowerPeriod = 1.5, upperPeriod = 192, omega_nr = 15)
@@ -1950,7 +2302,7 @@
 # The maximum-in-band test of Table 1, applied to the Sawtooth record over the common
 # window with the four backgrounds fitted to that record. The surrogates use their own
 # random number stream (with_seed), so the later sections give the same results.
-# Output: output/tables/Table_S13_sawtooth_band_significance.csv
+# Output: tables/Table_S13_sawtooth_band_significance.csv
 {
   tabS13 <- run_or_load(paste0("TableS13_sawtooth_n", n_surrogates_s13), with_seed(2013, local({
     xs13 <- SW$y
@@ -1989,7 +2341,7 @@
 
 
 # Figure S4: comparison with the Sawtooth Lake AMV index (S8) ####
-# Output: figures_pdf/FigureS4.pdf, figures_png/FigureS4.png
+# Output: figures/FigureS4.pdf, figures/FigureS4.tif
 {
   K2 <- cross_wavelet_for_plot(SW, GI)
 
@@ -2005,7 +2357,7 @@
 
 
 # Table S14: band-pass correlations for the three pairings (S8) ####
-# Output: output/tables/Table_S14_bandpass_correlations.csv
+# Output: tables/Table_S14_bandpass_correlations.csv
 {
   write.csv(rbind(S1$tab, S2$tab, S3$tab),
       in_out("tables", "Table_S14_bandpass_correlations.csv"),
@@ -2016,7 +2368,7 @@
 
 # Figure S5: change in spectral organisation near 572 BCE (S9) ####
 # Full analysis window
-# Output: figures_pdf/FigureS5.pdf, figures_png/FigureS5.png, tables/FigS5_band_power_ratio.csv, tables/FigS5_step_test.csv
+# Output: figures/FigureS5.pdf, figures/FigureS5.tif, tables/FigS5_band_power_ratio.csv, tables/FigS5_step_test.csv
 {
   x  <- growth$GI
   yr <- growth$PlotYear
@@ -2091,7 +2443,7 @@
 
 # Table S15: sensitivity of the AR(1) coefficient (S10) ####
 # Full analysis window (x from Figure S5)
-# Output: output/tables/Table_S15_ar1_sensitivity.csv
+# Output: tables/Table_S15_ar1_sensitivity.csv
 {
   cat(sprintf("n = %d\n", length(x)))
   cat(sprintf("%-58s phi = %.3f\n", "observed series (no notching)", ar1_coefficient(x)))
@@ -2141,7 +2493,7 @@
 # The full factorial of three chronologies, two windows, a prewhitened series and four
 # backgrounds, at omega0 = 6 and dj = 1/20. It runs on its own random number stream
 # (seed 20092026), so it does not change the results of the other sections.
-# Output: output/tables/Table_S1_background_parameters.csv,
+# Output: tables/Table_S1_background_parameters.csv,
 #         Tables_S2_S3_S7_S8_candidate_window_tests.csv, Table_S4_octave_band_tests.csv,
 #         Table_S6_duration_test_omega6.csv and three diagnostic tables
 {
@@ -3038,7 +3390,7 @@
 # S6: maximum-in-band tests of the detrending variants (optional) ####
 # Needs data/AV_objects_07.rds, the five detrending variants built from the raw ring widths
 # by J. Bazelmans' step scripts 1-7. The section is skipped when that file is absent.
-# Output: output/tables/S6_variants_max_in_band_tests.csv, S6_variants_candidate_window_tests.csv,
+# Output: tables/S6_variants_max_in_band_tests.csv, S6_variants_candidate_window_tests.csv,
 #         S6_variants_background_parameters.csv
 {
   variants_file <- in_data("AV_objects_07.rds")
@@ -3410,12 +3762,17 @@
 
 
 # Session information ####
-# Output: output/tables/sessionInfo_Weesp.txt
+# Output: tables/sessionInfo_Weesp.txt
 {
   capture.output(sessionInfo(),
       file = in_out("tables", "sessionInfo_Weesp.txt"))
 
-  cat("\nComplete. Figures are in output/figures_pdf and output/figures_png, tables in output/tables\n")
+  cat("\nComplete. Figures are in figures/ (PDF and TIFF), tables in tables/\n")
+  cat("Surrogate tests computed in this run:", saved_runs["computed"], "; loaded from saved_results/:",
+      saved_runs["loaded"], "\n")
+  if (saved_runs["loaded"] > 0) {
+    cat("Not a full rerun: set full_rerun <- TRUE at the top of the script to recompute everything\n")
+  }
 
   if (n_surrogates < 10000 || n_surrogate_fields < 2000 || n_surrogates_bandpass < 20000) {
     cat("\n")

@@ -1,0 +1,4 @@
+"Chronology","Variance","Mean_running_variance","SD_running_variance","r_running_variance_sample_depth","r_running_variance_with_std050"
+"std050",0.082,0.082,0.0258,-0.14,1
+"vsc101",0.0664,0.067,0.0118,-0.14,0.904
+"constant40",0.082,0.082,0.0257,-0.14,1

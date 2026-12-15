@@ -17,7 +17,7 @@ attached base packages:
 [1] stats     graphics  grDevices utils     datasets  methods   base     
 
 other attached packages:
-[1] systemfonts_1.3.2 multitaper_1.0-17 astrochron_1.6    readxl_1.4.5     
+[1] systemfonts_1.3.2 multitaper_1.0-17 astrochron_1.8    readxl_1.4.5     
 
 loaded via a namespace (and not attached):
  [1] doParallel_1.0.17  cli_3.6.6          rlang_1.2.0        dotCall64_1.2      glue_1.8.1        
